@@ -1,6 +1,7 @@
+import * as Network from 'expo-network'
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AppState } from 'react-native'
-import { sync, type SyncOutcome } from './sync'
+import { isOnWifi, isWifi, sync, type SyncOutcome } from './sync'
 
 interface SyncContextValue {
   syncing: boolean
@@ -23,13 +24,24 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     return outcome
   }, [])
 
-  // Sync when the app opens and each time it returns to the foreground
+  // Sync when the app opens, each time it returns to the foreground, and when the phone joins Wi-Fi
   useEffect(() => {
     void syncNow()
-    const subscription = AppState.addEventListener('change', (state) => {
+    const appState = AppState.addEventListener('change', (state) => {
       if (state === 'active') void syncNow()
     })
-    return () => subscription.remove()
+    // The listener reports changes only, so start from the current state
+    let wasOnWifi = false
+    void isOnWifi().then((onWifi) => { wasOnWifi = onWifi })
+    const network = Network.addNetworkStateListener((state) => {
+      const onWifi = isWifi(state)
+      if (onWifi && !wasOnWifi) void syncNow()
+      wasOnWifi = onWifi
+    })
+    return () => {
+      appState.remove()
+      network.remove()
+    }
   }, [syncNow])
 
   const value = useMemo(() => ({ syncing, lastOutcome, syncNow }), [syncing, lastOutcome, syncNow])

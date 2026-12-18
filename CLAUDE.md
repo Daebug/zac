@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-ZAC is an offline-first Android app for an archery club: membership tracking (expiry, renewals) and club funds (income/expenses). All data lives in on-device SQLite and optionally syncs to a separate backend server that is not in this repo. Expo SDK 58, Expo Router, npm (`package-lock.json`).
+ZAC is an offline-first Android app for an archery club: membership tracking (expiry, renewals) and club funds (income/expenses). All data lives in on-device SQLite and optionally syncs over Wi-Fi with ZAC Desktop, an Electron app in the sibling folder `../zac-desktop` (its own repo). Expo SDK 58, Expo Router, npm (`package-lock.json`).
 
 ## Commands
 
@@ -50,9 +50,11 @@ Forms use react-hook-form + zod; form values are strings and get converted to `M
 - Deletes are soft: set `deleted_at` (+ `dirty`, `updated_at`). The row is physically removed only after a sync confirms the server has it. Consequently, **every read of members/transactions must filter `isNull(deleted_at)`**.
 - IDs are client-generated UUIDs (`expo-crypto`). Dates are `yyyy-MM-dd` text; timestamps are ISO text.
 - `members.photo_uri` is local-only: it is stripped from the push payload, and changing it must not mark the row dirty.
-- A sync is one `POST {server_url}/zac/sync` that pushes all dirty rows and pulls everything changed since `last_pulled_at` (a server-clock cursor). When applying the response, a local row is left untouched if it is dirty and its `updated_at` differs from what was pushed (it was edited mid-sync); otherwise the server row wins. Adding a synced column means updating the schema, the explicit field lists in `applyResponse`, and the server.
-- Login is `POST {server_url}/auth/login`; the token lives in `expo-secure-store`, not in SQLite. A 401 clears the token and reports `signed_out`. Connecting resets `last_pulled_at` to force a full pull.
-- `sync()` de-duplicates concurrent calls and never throws; it resolves to a `SyncOutcome`. It runs on app launch and on every return to foreground, plus manually from the Sync settings screen.
+- A sync is one `POST {server_url}/zac/sync` that pushes all dirty rows and pulls everything changed since `last_pulled_at` (a server cursor). When applying the response, a local row is left untouched if it is dirty and its `updated_at` differs from what was pushed (it was edited mid-sync); otherwise the server row wins. Adding a synced column means updating the schema, the explicit field lists in `applyResponse`, and the server.
+- Connecting is either pairing (`POST {server_url}/auth/pair` with the 6-digit code shown on the PC, found via `src/sync/discovery.ts` or a scanned `zac://pair?host=…&code=…` QR) or `POST {server_url}/auth/login` with the PC's admin email/password. Both return `{ token, account }`; the token lives in `expo-secure-store`, not in SQLite, and `account` (PC name or email) is stored in `sync_state.email`. A 401 clears the token and reports `signed_out`.
+- Connecting resets `last_pulled_at` (full pull) and marks every row dirty without touching `updated_at` (full push), so a new PC receives all phone data; the server keeps whichever copy has the newer `updated_at`.
+- Sync only runs on Wi-Fi/Ethernet (`isOnWifi()`); on mobile data it returns `offline` without a request. `server_time`/`last_pulled_at` is an opaque cursor (the PC's revision counter).
+- `sync()` de-duplicates concurrent calls and never throws; it resolves to a `SyncOutcome`. It runs on app launch, on every return to foreground and when the phone joins Wi-Fi, plus manually from the Sync settings screen.
 - Cleartext HTTP is enabled on Android (`expo-build-properties`) because the server is typically reached by LAN IP.
 
 ### Domain rules
@@ -61,3 +63,4 @@ Forms use react-hook-form + zod; form values are strings and get converted to `M
 - Creating a member with a fee, or renewing one, also inserts a "Membership Fee" income transaction linked by `member_id`, in the same DB transaction. Deleting a member keeps those transactions.
 - Category/payment-mode option lists and the input types live in `src/types.ts`.
 - CSV member import is all-or-nothing: `parseMembersCsv` throws with the row number of the first bad row.
+- Sharing goes through one `Report` shape in `src/lib/io.ts` (PDF, text, and the PNG/JPG drawn by `ShareSheet` in `src/components/share.tsx`). Member CSV columns must stay import-compatible; ZAC Desktop uses the same CSV and PDF formats.

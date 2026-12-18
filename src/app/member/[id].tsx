@@ -1,12 +1,16 @@
 import { Ionicons } from '@expo/vector-icons'
 import * as ImagePicker from 'expo-image-picker'
 import { useLocalSearchParams, useRouter } from 'expo-router'
+import { useState } from 'react'
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { ShareSheet, type ShareRequest } from '@/components/share'
 import { Avatar, Button, Card, CategoryBadge, EmptyState, Group, SectionTitle, StatusBadge } from '@/components/ui'
 import { deleteMembers, setMemberPhoto, useMember } from '@/data/members'
 import { useSettings } from '@/data/settings'
+import { useMemberPayments } from '@/data/transactions'
 import { confirmDestructive, hapticSuccess } from '@/lib/feedback'
+import { memberReport } from '@/lib/io'
 import { savePhoto } from '@/lib/photos'
 import { colors, font, space } from '@/lib/theme'
 import {
@@ -65,6 +69,8 @@ export default function MemberProfileScreen() {
   const { id } = useLocalSearchParams<{ id: string }>()
   const { member, loaded } = useMember(id)
   const { expiry_warning_days } = useSettings()
+  const payments = useMemberPayments(id)
+  const [share, setShare] = useState<ShareRequest | null>(null)
 
   if (!loaded) return null
   if (!member) {
@@ -72,6 +78,7 @@ export default function MemberProfileScreen() {
   }
 
   const age = calcAge(member.birth_date)
+  const status = getMemberStatus(member.expiry_date, expiry_warning_days)
 
   const remove = () => confirmDestructive(
     'Remove member?',
@@ -95,7 +102,7 @@ export default function MemberProfileScreen() {
         </Pressable>
         <Text style={styles.name}>{member.name}</Text>
         <View style={styles.badges}>
-          <StatusBadge status={getMemberStatus(member.expiry_date, expiry_warning_days)} />
+          <StatusBadge status={status} />
           <CategoryBadge category={member.category} />
         </View>
         <Text style={styles.expiry}>{expiryPhrase(member.expiry_date)}</Text>
@@ -146,8 +153,17 @@ export default function MemberProfileScreen() {
           flex
           onPress={() => router.push({ pathname: '/member/form', params: { id: member.id } })}
         />
+        <Button
+          title="Share"
+          icon="share-outline"
+          variant="secondary"
+          flex
+          onPress={() => setShare({ report: memberReport(member, status, payments), label: member.name })}
+        />
         <Button title="Remove" icon="trash-outline" variant="danger" flex onPress={remove} />
       </View>
+
+      <ShareSheet request={share} onClose={() => setShare(null)} />
     </ScrollView>
   )
 }

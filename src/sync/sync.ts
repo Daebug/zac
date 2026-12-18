@@ -1,5 +1,7 @@
 import { and, eq, isNotNull } from 'drizzle-orm'
+import * as Network from 'expo-network'
 import * as SecureStore from 'expo-secure-store'
+import { Platform } from 'react-native'
 import { db, SINGLETON_ID } from '@/db/client'
 import { members, settings, syncState, transactions } from '@/db/schema'
 import { deletePhoto } from '@/lib/photos'
@@ -30,7 +32,7 @@ class HttpError extends Error {
 }
 
 // Accepts "192.168.1.5:3001" as well as a full address
-function normalizeServerUrl(input: string): string {
+export function normalizeServerUrl(input: string): string {
   const trimmed = input.trim().replace(/\/+$/, '')
   return /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
 }
@@ -54,35 +56,84 @@ async function postJson<T>(url: string, body: unknown, token?: string): Promise<
 }
 
 const OFFLINE_MESSAGE = 'Could not reach the server. Your changes are saved on this phone and will sync later.'
+const NO_WIFI_MESSAGE = 'Connect to the same Wi-Fi as the PC to sync. Your changes are saved on this phone.'
+
+// The PC is only reachable on the local network, so sync never runs over mobile data
+export function isWifi({ type, isConnected }: Network.NetworkState): boolean {
+  return isConnected !== false && (type === Network.NetworkStateType.WIFI || type === Network.NetworkStateType.ETHERNET)
+}
+
+export async function isOnWifi(): Promise<boolean> {
+  return isWifi(await Network.getNetworkStateAsync())
+}
+
+// Syncs and connection changes run one at a time, so a sync's response never lands on a newer connection
+let lock: Promise<unknown> = Promise.resolve()
+function exclusive<T>(task: () => Promise<T>): Promise<T> {
+  const result = lock.then(task)
+  lock = result.catch(() => {})
+  return result
+}
 
 function toFailure(error: unknown): SyncOutcome {
   if (error instanceof HttpError) return { ok: false, reason: 'error', message: error.message }
   return { ok: false, reason: 'offline', message: OFFLINE_MESSAGE }
 }
 
+interface AuthResponse {
+  token: string
+  // Shown on the Sync screen: the email for a password login, the PC's name for a pairing
+  account?: string
+}
+
+const saveConnection = (url: string, account: string, token: string) => exclusive(async () => {
+  await SecureStore.setItemAsync(TOKEN_KEY, token)
+  db.transaction((tx) => {
+    // `email` holds the account label, so pairing needs no schema change
+    // Clearing the cursor makes the next sync pull everything from this server
+    tx.update(syncState)
+      .set({ server_url: url, email: account, last_pulled_at: null })
+      .where(eq(syncState.id, SINGLETON_ID))
+      .run()
+    // Sends every row on the next sync, so a new PC receives all of this phone's data.
+    // `updated_at` is unchanged, so the server still keeps whichever copy is newer.
+    tx.update(members).set({ dirty: true }).run()
+    tx.update(transactions).set({ dirty: true }).run()
+    tx.update(settings).set({ dirty: true }).where(eq(settings.id, SINGLETON_ID)).run()
+  })
+})
+
 export async function connect(serverUrl: string, email: string, password: string): Promise<SyncOutcome> {
   const url = normalizeServerUrl(serverUrl)
   try {
-    const { token } = await postJson<{ token: string }>(`${url}/auth/login`, { email: email.trim(), password })
-    await SecureStore.setItemAsync(TOKEN_KEY, token)
-    // Clearing the cursor makes the next sync pull everything from this account
-    db.update(syncState)
-      .set({ server_url: url, email: email.trim(), last_pulled_at: null })
-      .where(eq(syncState.id, SINGLETON_ID))
-      .run()
+    const { token, account } = await postJson<AuthResponse>(`${url}/auth/login`, { email: email.trim(), password })
+    await saveConnection(url, account ?? email.trim(), token)
     return { ok: true }
   } catch (error) {
     return toFailure(error)
   }
 }
 
-export async function disconnect() {
+// Pairs with the 6-digit code shown on the PC, in place of an email and password
+export async function pair(serverUrl: string, code: string): Promise<SyncOutcome> {
+  const url = normalizeServerUrl(serverUrl)
+  const deviceName = Platform.OS === 'android' ? Platform.constants.Model : 'Phone'
+  try {
+    const { token, account } = await postJson<AuthResponse>(`${url}/auth/pair`, { code: code.trim(), device_name: deviceName })
+    await saveConnection(url, account ?? 'ZAC Desktop', token)
+    return { ok: true }
+  } catch (error) {
+    return toFailure(error)
+  }
+}
+
+export const disconnect = () => exclusive(async () => {
   await SecureStore.deleteItemAsync(TOKEN_KEY)
   db.update(syncState)
     .set({ email: null, last_pulled_at: null, last_synced_at: null })
     .where(eq(syncState.id, SINGLETON_ID))
     .run()
-}
+})
 
 function applyResponse(
   response: SyncResponse,
@@ -200,6 +251,7 @@ async function runSync(): Promise<SyncOutcome> {
   if (!state?.server_url || !state.email) {
     return { ok: false, reason: 'not_connected', message: 'Sync is not set up yet.' }
   }
+  if (!(await isOnWifi())) return { ok: false, reason: 'offline', message: NO_WIFI_MESSAGE }
   const token = await SecureStore.getItemAsync(TOKEN_KEY)
   if (!token) return { ok: false, reason: 'signed_out', message: 'Please sign in again to sync.' }
 
@@ -237,7 +289,7 @@ let inFlight: Promise<SyncOutcome> | null = null
 
 // Calls made while a sync is running share its result instead of starting another
 export function sync(): Promise<SyncOutcome> {
-  inFlight ??= runSync()
+  inFlight ??= exclusive(runSync)
     .catch((error): SyncOutcome => ({ ok: false, reason: 'error', message: error instanceof Error ? error.message : 'Sync failed' }))
     .finally(() => { inFlight = null })
   return inFlight

@@ -2,12 +2,14 @@ import { Ionicons } from '@expo/vector-icons'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useEffect, useMemo, useState } from 'react'
 import { BackHandler, FlatList, Pressable, StyleSheet, Text, View } from 'react-native'
+import { ShareSheet, type ShareRequest } from '@/components/share'
 import {
   Avatar, BottomBar, Button, CategoryBadge, EmptyState, GroupSeparator, groupItemStyle, HeaderButton, ScreenHeader,
   SearchBar, Segmented, StatusBadge, TextButton,
 } from '@/components/ui'
 import { deleteMembers, useMembers } from '@/data/members'
 import { confirmDestructive, hapticSelect, hapticSuccess } from '@/lib/feedback'
+import { exportMembersCsv, membersReport } from '@/lib/io'
 import { colors, font, space } from '@/lib/theme'
 import { formatDate, plural } from '@/lib/utils'
 import type { MemberStatus, MemberWithStatus } from '@/types'
@@ -48,6 +50,7 @@ export default function MembersScreen() {
   const [sortIndex, setSortIndex] = useState(0)
   // null = browsing; a set (possibly empty) = select mode
   const [selected, setSelected] = useState<Set<string> | null>(null)
+  const [share, setShare] = useState<ShareRequest | null>(null)
 
   // Home's summary tiles open this screen with a filter already chosen
   useEffect(() => {
@@ -98,6 +101,12 @@ export default function MembersScreen() {
 
   const selectedIds = selected ? [...selected] : []
 
+  const shareMembers = (list: MemberWithStatus[]) => setShare({
+    report: membersReport(list),
+    label: plural(list.length, 'member'),
+    csv: () => exportMembersCsv(list),
+  })
+
   return (
     <View style={styles.flex}>
       <ScreenHeader
@@ -124,11 +133,14 @@ export default function MembersScreen() {
         />
         <View style={styles.listInfo}>
           <Text style={styles.count}>{plural(visible.length, 'member')}</Text>
-          <TextButton
-            label={`Sort: ${SORTS[sortIndex].label}`}
-            icon="swap-vertical"
-            onPress={() => setSortIndex(index => (index + 1) % SORTS.length)}
-          />
+          <View style={styles.listActions}>
+            {visible.length > 0 ? <TextButton label="Share" icon="share-outline" onPress={() => shareMembers(visible)} /> : null}
+            <TextButton
+              label={`Sort: ${SORTS[sortIndex].label}`}
+              icon="swap-vertical"
+              onPress={() => setSortIndex(index => (index + 1) % SORTS.length)}
+            />
+          </View>
         </View>
       </View>
 
@@ -180,10 +192,14 @@ export default function MembersScreen() {
         <BottomBar>
           <Button title="Edit" icon="create-outline" variant="secondary" flex disabled={selected.size === 0}
             onPress={() => editSelected(selectedIds)} />
+          <Button title="Share" icon="share-outline" variant="secondary" flex disabled={selected.size === 0}
+            onPress={() => shareMembers(members.filter(m => selected.has(m.id)).sort(SORTS[sortIndex].compare))} />
           <Button title="Remove" icon="trash-outline" variant="danger" flex disabled={selected.size === 0}
             onPress={() => removeSelected(selectedIds)} />
         </BottomBar>
       ) : null}
+
+      <ShareSheet request={share} onClose={() => setShare(null)} />
     </View>
   )
 }
@@ -192,6 +208,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   controls: { paddingHorizontal: space.lg, paddingBottom: space.md, gap: space.md },
   listInfo: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: space.xs },
+  listActions: { flexDirection: 'row', alignItems: 'center', gap: space.lg },
   count: { fontFamily: font.medium, fontSize: 14, color: colors.muted },
   list: { paddingHorizontal: space.lg, paddingBottom: space.xl * 2 },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingHorizontal: space.lg, paddingVertical: space.md },

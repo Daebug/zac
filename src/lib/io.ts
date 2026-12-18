@@ -3,7 +3,10 @@ import * as DocumentPicker from 'expo-document-picker'
 import { File, Paths } from 'expo-file-system'
 import * as Print from 'expo-print'
 import * as Sharing from 'expo-sharing'
-import { STATUS_LABEL, type MemberInput, type MemberWithStatus, type Transaction } from '@/types'
+import { Share } from 'react-native'
+import {
+  STATUS_LABEL, type Member, type MemberInput, type MemberStatus, type MemberWithStatus, type Transaction,
+} from '@/types'
 import { calcAge, formatCurrency, formatDate, MAX_AMOUNT, plural } from './utils'
 
 const CSV_COLUMNS = [
@@ -138,21 +141,136 @@ export function exportMembersCsv(members: MemberWithStatus[]) {
   return shareText('zac-members.csv', toCsv([[...CSV_COLUMNS], ...rows]), 'text/csv')
 }
 
+const FUNDS_CSV_COLUMNS = ['date', 'type', 'category', 'description', 'amount', 'payment_mode', 'notes'] as const
+
+export function exportFundsCsv(transactions: Transaction[]) {
+  const rows = transactions.map(transaction => FUNDS_CSV_COLUMNS.map(column => transaction[column]))
+  return shareText('zac-funds.csv', toCsv([[...FUNDS_CSV_COLUMNS], ...rows]), 'text/csv')
+}
+
 export function shareImportTemplate() {
   return shareText('zac-import-template.csv', toCsv([[...CSV_COLUMNS]]), 'text/csv')
+}
+
+// ── Reports (PDF, image and text share one shape) ──────────────────────────
+
+export type Cell = string | number | null
+
+export interface Report {
+  // File name without extension
+  name: string
+  title: string
+  subtitle: string
+  headers: string[]
+  rows: Cell[][]
+  totals?: [label: string, value: string][]
+}
+
+const CLUB_NAME = 'Zamboanga Archery Club'
+
+function printedOn(count: string): string {
+  const date = new Date().toLocaleDateString('en-PH', { year: 'numeric', month: 'long', day: 'numeric' })
+  return `Printed ${date} · ${count}`
+}
+
+const signedAmount = (transaction: Transaction) =>
+  `${transaction.type === 'income' ? '+' : '−'}${formatCurrency(transaction.amount)}`
+
+export function membersReport(members: MemberWithStatus[]): Report {
+  return {
+    name: 'zac-members',
+    title: `${CLUB_NAME} — Members`,
+    subtitle: printedOn(plural(members.length, 'member')),
+    headers: ['Name', 'Category', 'Age', 'Contact', 'Address', 'Date Joined', 'Expiry Date', 'Status'],
+    rows: members.map(member => [
+      member.name,
+      member.category,
+      calcAge(member.birth_date),
+      member.contact,
+      member.address,
+      formatDate(member.date_joined),
+      formatDate(member.expiry_date),
+      STATUS_LABEL[member.status],
+    ]),
+  }
+}
+
+export function fundsReport(transactions: Transaction[], totals: { income: number; expenses: number; balance: number }): Report {
+  return {
+    name: 'zac-funds',
+    title: `${CLUB_NAME} — Funds`,
+    subtitle: printedOn(plural(transactions.length, 'transaction')),
+    headers: ['Date', 'Type', 'Category', 'Description', 'Amount', 'Payment', 'Notes'],
+    rows: transactions.map(transaction => [
+      formatDate(transaction.date),
+      transaction.type === 'income' ? 'Income' : 'Expense',
+      transaction.category,
+      transaction.description,
+      signedAmount(transaction),
+      transaction.payment_mode,
+      transaction.notes,
+    ]),
+    totals: [
+      ['Total Income', formatCurrency(totals.income)],
+      ['Total Expenses', formatCurrency(totals.expenses)],
+      ['Balance', formatCurrency(totals.balance)],
+    ],
+  }
+}
+
+// One member's details followed by their payments, as label/value rows
+export function memberReport(member: Member, status: MemberStatus, payments: Transaction[]): Report {
+  const age = calcAge(member.birth_date)
+  const details: [string, Cell][] = [
+    ['Status', STATUS_LABEL[status]],
+    ['Category', member.category],
+    ['Gender', member.gender],
+    ['Age', age],
+    ['Date of birth', member.birth_date && formatDate(member.birth_date)],
+    ['Phone / email', member.contact],
+    ['Address', member.address],
+    ['Date joined', formatDate(member.date_joined)],
+    ['Expiry date', formatDate(member.expiry_date)],
+    ['Fee', formatCurrency(member.fee)],
+    ['Notes', member.notes],
+  ]
+  return {
+    name: `zac-${member.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+    title: member.name,
+    subtitle: `${CLUB_NAME} · ${printedOn(plural(payments.length, 'payment'))}`,
+    headers: ['Detail', 'Value'],
+    rows: [
+      ...details.filter(([, value]) => value !== null && value !== ''),
+      ...payments.map(payment => [
+        `Paid ${formatDate(payment.date)}`,
+        [formatCurrency(payment.amount), payment.payment_mode].filter(Boolean).join(' · '),
+      ]),
+    ],
+  }
+}
+
+// Plain text for chat apps: one line per row, empty cells skipped
+export function reportText(report: Report): string {
+  const lines = report.rows.map(row => row.filter(cell => cell !== null && cell !== '').join(' · '))
+  const totals = report.totals?.map(([label, value]) => `${label}: ${value}`) ?? []
+  return [report.title, report.subtitle, '', ...lines, ...(totals.length ? ['', ...totals] : [])].join('\n')
 }
 
 // ── PDF ─────────────────────────────────────────────────────────────────────
 
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 
-function escapeHtml(value: string | number | null): string {
+function escapeHtml(value: Cell): string {
   return value === null ? '' : String(value).replace(/[&<>"']/g, char => HTML_ESCAPES[char])
 }
 
-function htmlDocument(title: string, subtitle: string, headers: string[], rows: (string | number | null)[][], footer = ''): string {
-  const cells = (tag: string, values: (string | number | null)[]) =>
+function htmlDocument({ title, subtitle, headers, rows, totals }: Report): string {
+  const cells = (tag: string, values: Cell[]) =>
     `<tr>${values.map(value => `<${tag}>${escapeHtml(value)}</${tag}>`).join('')}</tr>`
+  const footer = totals
+    ? `<tfoot>${totals.map(([label, value]) =>
+      `<tr><td colspan="${headers.length}">${escapeHtml(label)}: ${escapeHtml(value)}</td></tr>`).join('')}</tfoot>`
+    : ''
   return `<!doctype html>
 <html>
 <head>
@@ -179,48 +297,18 @@ ${footer}
 </html>`
 }
 
-function printedOn(count: string): string {
-  const date = new Date().toLocaleDateString('en-PH', { year: 'numeric', month: 'long', day: 'numeric' })
-  return `Printed ${date} · ${count}`
+export function shareReportPdf(report: Report) {
+  return sharePdf(`${report.name}.pdf`, htmlDocument(report))
+}
+
+export function shareReportText(report: Report) {
+  return Share.share({ title: report.title, message: reportText(report) })
 }
 
 export function exportMembersPdf(members: MemberWithStatus[]) {
-  const html = htmlDocument(
-    'Zamboanga Archery Club — Members',
-    printedOn(plural(members.length, 'member')),
-    ['Name', 'Category', 'Age', 'Contact', 'Address', 'Date Joined', 'Expiry Date', 'Status'],
-    members.map(member => [
-      member.name,
-      member.category,
-      calcAge(member.birth_date),
-      member.contact,
-      member.address,
-      formatDate(member.date_joined),
-      formatDate(member.expiry_date),
-      STATUS_LABEL[member.status],
-    ]),
-  )
-  return sharePdf('zac-members.pdf', html)
+  return shareReportPdf(membersReport(members))
 }
 
 export function exportFundsPdf(transactions: Transaction[], totals: { income: number; expenses: number; balance: number }) {
-  const HEADERS = ['Date', 'Type', 'Category', 'Description', 'Amount', 'Payment', 'Notes']
-  const totalRow = (label: string, amount: number) =>
-    `<tr><td colspan="${HEADERS.length}">${label}: ${escapeHtml(formatCurrency(amount))}</td></tr>`
-  const html = htmlDocument(
-    'Zamboanga Archery Club — Funds',
-    printedOn(plural(transactions.length, 'transaction')),
-    HEADERS,
-    transactions.map(transaction => [
-      formatDate(transaction.date),
-      transaction.type === 'income' ? 'Income' : 'Expense',
-      transaction.category,
-      transaction.description,
-      `${transaction.type === 'income' ? '+' : '−'}${formatCurrency(transaction.amount)}`,
-      transaction.payment_mode,
-      transaction.notes,
-    ]),
-    `<tfoot>${totalRow('Total Income', totals.income)}${totalRow('Total Expenses', totals.expenses)}${totalRow('Balance', totals.balance)}</tfoot>`,
-  )
-  return sharePdf('zac-funds.pdf', html)
+  return shareReportPdf(fundsReport(transactions, totals))
 }

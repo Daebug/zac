@@ -3,12 +3,14 @@ import { format, parseISO } from 'date-fns'
 import { useRouter } from 'expo-router'
 import { useMemo, useState } from 'react'
 import { Pressable, SectionList, StyleSheet, Text, View } from 'react-native'
+import { ShareSheet, type ShareRequest } from '@/components/share'
 import {
   Card, EmptyState, GroupSeparator, groupItemStyle, HeaderButton, ScreenHeader, SearchBar, Segmented,
 } from '@/components/ui'
 import { summarize, useTransactions } from '@/data/transactions'
+import { exportFundsCsv, fundsReport } from '@/lib/io'
 import { colors, font, space } from '@/lib/theme'
-import { formatCurrency, formatDate } from '@/lib/utils'
+import { formatCurrency, formatDate, plural } from '@/lib/utils'
 import type { Transaction, TransactionType } from '@/types'
 
 type TypeFilter = 'all' | TransactionType
@@ -44,24 +46,38 @@ export default function FundsScreen() {
   const transactions = useTransactions()
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<TypeFilter>('all')
+  const [share, setShare] = useState<ShareRequest | null>(null)
 
   const totals = useMemo(() => summarize(transactions), [transactions])
 
-  const sections = useMemo(() => {
+  const visible = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    const visible = transactions
+    return transactions
       .filter(t => filter === 'all' || t.type === filter)
       .filter(t => needle === '' || matchesSearch(t, needle))
       // Newest first; same-day entries keep the most recently added on top
       .sort((a, b) => b.date.localeCompare(a.date) || b.created_at.localeCompare(a.created_at))
-    return groupByMonth(visible)
   }, [transactions, query, filter])
+
+  const sections = useMemo(() => groupByMonth(visible), [visible])
+
+  // Shares what is on screen, with totals for just those transactions
+  const shareVisible = () => setShare({
+    report: fundsReport(visible, summarize(visible)),
+    label: plural(visible.length, 'transaction'),
+    csv: () => exportFundsCsv(visible),
+  })
 
   return (
     <View style={styles.flex}>
       <ScreenHeader
         title="Funds"
-        right={<HeaderButton label="Add" icon="add" filled onPress={() => router.push('/transaction/form')} />}
+        right={(
+          <>
+            {visible.length > 0 ? <HeaderButton label="Share" icon="share-outline" onPress={shareVisible} /> : null}
+            <HeaderButton label="Add" icon="add" filled onPress={() => router.push('/transaction/form')} />
+          </>
+        )}
       />
 
       <SectionList
@@ -124,6 +140,8 @@ export default function FundsScreen() {
           )
         }}
       />
+
+      <ShareSheet request={share} onClose={() => setShare(null)} />
     </View>
   )
 }

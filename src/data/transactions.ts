@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, desc, eq, isNull } from 'drizzle-orm'
 import { useLiveQuery } from 'drizzle-orm/expo-sqlite'
 import { randomUUID } from 'expo-crypto'
 import { db } from '@/db/client'
@@ -45,6 +45,17 @@ export function membershipPayment(
 
 export function useTransactions(): Transaction[] {
   const { data } = useLiveQuery(db.select().from(transactions).where(isNull(transactions.deleted_at)))
+  return data
+}
+
+// Membership payments linked to one member, newest first
+export function useMemberPayments(memberId: string | undefined): Transaction[] {
+  const { data } = useLiveQuery(
+    db.select().from(transactions)
+      .where(and(eq(transactions.member_id, memberId ?? ''), isNull(transactions.deleted_at)))
+      .orderBy(desc(transactions.date)),
+    [memberId],
+  )
   return data
 }
 
