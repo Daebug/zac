@@ -6,11 +6,12 @@ export interface FoundServer {
 }
 
 const PORT = 3001
-const PROBE_TIMEOUT_MS = 1500
-const PARALLEL_PROBES = 32
+const PROBE_TIMEOUT_MS = 1000
+// Below OkHttp's default of 64 parallel requests, so no probe waits in its queue and times out unsent
+const PARALLEL_PROBES = 48
 
 // Resolves to the server if a ZAC Desktop answers at `url`, otherwise null
-async function probe(url: string): Promise<FoundServer | null> {
+export async function probe(url: string): Promise<FoundServer | null> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
   try {
@@ -24,17 +25,34 @@ async function probe(url: string): Promise<FoundServer | null> {
   }
 }
 
-// Asks every address on this phone's Wi-Fi for a ZAC Desktop; takes up to about 12 seconds.
+// Asks every address on this phone's Wi-Fi for a ZAC Desktop, reporting each one to `onFound` as it answers.
+// Takes up to about 6 seconds.
 // shortcut: assumes a /24 network (x.y.z.1–254), which home and small-office routers use; switch to mDNS for larger networks
-export async function findServers(): Promise<FoundServer[]> {
+export async function findServers(onFound: (server: FoundServer) => void = () => {}): Promise<FoundServer[]> {
   const match = /^(\d+\.\d+\.\d+)\.\d+$/.exec(await Network.getIpAddressAsync())
   if (!match || match[0] === '0.0.0.0') return []
   const hosts = Array.from({ length: 254 }, (_, index) => `http://${match[1]}.${index + 1}:${PORT}`)
+  return scanHosts(hosts, probe, onFound)
+}
+
+// Each worker takes the next host as soon as its last probe ends, so one slow address never holds up the rest
+async function scanHosts(
+  hosts: string[],
+  check: (url: string) => Promise<FoundServer | null>,
+  onFound: (server: FoundServer) => void,
+): Promise<FoundServer[]> {
   const found: FoundServer[] = []
-  for (let start = 0; start < hosts.length; start += PARALLEL_PROBES) {
-    const results = await Promise.all(hosts.slice(start, start + PARALLEL_PROBES).map(probe))
-    for (const server of results) if (server) found.push(server)
+  let next = 0
+  const worker = async () => {
+    while (next < hosts.length) {
+      const server = await check(hosts[next++])
+      if (server) {
+        found.push(server)
+        onFound(server)
+      }
+    }
   }
+  await Promise.all(Array.from({ length: Math.min(PARALLEL_PROBES, hosts.length) }, worker))
   return found
 }
 

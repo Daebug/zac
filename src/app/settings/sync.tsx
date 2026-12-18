@@ -8,7 +8,7 @@ import { Button, Card, Group, IconCircle, Row, TextButton } from '@/components/u
 import { confirmDestructive, hapticSuccess } from '@/lib/feedback'
 import { colors, font } from '@/lib/theme'
 import { errorMessage, formatDateTime, plural } from '@/lib/utils'
-import { findServers, parsePairingQr, type FoundServer } from '@/sync/discovery'
+import { findServers, parsePairingQr, probe, type FoundServer } from '@/sync/discovery'
 import { usePendingCount, useSyncState } from '@/sync/hooks'
 import { connect, disconnect, isWifi, pair, type SyncOutcome } from '@/sync/sync'
 import { useSync } from '@/sync/SyncContext'
@@ -30,6 +30,7 @@ export default function SyncScreen() {
   const [searching, setSearching] = useState(false)
   const [target, setTarget] = useState<FoundServer | null>(null)
   const [code, setCode] = useState('')
+  const [scanMessage, setScanMessage] = useState<string | null>(null)
   const scanSubscription = useRef<Subscription | null>(null)
 
   useEffect(() => () => scanSubscription.current?.remove(), [])
@@ -42,6 +43,8 @@ export default function SyncScreen() {
   const server = serverUrl || state?.server_url || ''
   const account = email || state?.email || ''
   const problem = lastOutcome?.ok === false && lastOutcome.reason !== 'not_connected' ? lastOutcome.message : null
+  // Search results, or the PC read from a QR code
+  const listed = servers ?? (target ? [target] : [])
 
   // Runs a connect or pair, then the first sync
   const connectWith = async (action: () => Promise<SyncOutcome>) => {
@@ -64,10 +67,14 @@ export default function SyncScreen() {
   const search = async () => {
     setSearching(true)
     setTarget(null)
+    setScanMessage(null)
+    setServers([])
     try {
-      const found = await findServers()
-      setServers(found)
-      if (found.length === 1) setTarget(found[0])
+      // Each PC shows up as soon as it answers; the first one is selected
+      await findServers((found) => {
+        setServers(list => [...(list ?? []), found])
+        setTarget(current => current ?? found)
+      })
     } catch {
       setServers([])
     } finally {
@@ -77,19 +84,24 @@ export default function SyncScreen() {
 
   const scanQr = async () => {
     scanSubscription.current?.remove()
+    // This fires while the scanner is still on top, when Android drops any Alert, so results go into state.
+    // The PC and code then show on screen and the user taps Pair, which also lets them check the address first.
     scanSubscription.current = CameraView.onModernBarcodeScanned(({ data }) => {
       scanSubscription.current?.remove()
       scanSubscription.current = null
       const pairing = parsePairingQr(data)
       if (!pairing) {
-        Alert.alert('Not a ZAC code', 'Scan the QR code on the Phones page of ZAC Desktop.')
+        setScanMessage('Not a ZAC code. Scan the QR code on the Phones page of ZAC Desktop.')
         return
       }
-      // Pairing sends all club data to this address, so the user checks it first
-      Alert.alert('Pair with this PC?', `${pairing.host}\n\nThis phone's members and funds will sync with it.`, [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Pair', onPress: () => void connectWith(() => pair(pairing.host, pairing.code)) },
-      ])
+      const url = `http://${pairing.host}`
+      setScanMessage(null)
+      setServers(null)
+      setCode(pairing.code)
+      setTarget({ name: pairing.host, url })
+      void probe(url).then((found) => {
+        if (found) setTarget(current => (current?.url === url ? found : current))
+      })
     })
     try {
       await CameraView.launchScanner({ barcodeTypes: ['qr'] })
@@ -154,17 +166,17 @@ export default function SyncScreen() {
         icon="qr-code-outline"
         variant="secondary"
         onPress={scanQr}
-        loading={connecting && !target}
         disabled={!onWifi || searching}
       />
-      {servers?.length === 0 ? (
+      {scanMessage ? <Text style={styles.problem}>{scanMessage}</Text> : null}
+      {servers?.length === 0 && !searching ? (
         <Text style={styles.info}>
           No PC found. Check that ZAC Desktop is open on a PC on this Wi-Fi, then search again.
         </Text>
       ) : null}
-      {servers && servers.length > 0 ? (
+      {listed.length > 0 ? (
         <Group>
-          {servers.map(found => (
+          {listed.map(found => (
             <Row
               key={found.url}
               left={<IconCircle icon="desktop" tone="blue" />}
@@ -187,7 +199,7 @@ export default function SyncScreen() {
             placeholder="123456"
             keyboardType="number-pad"
             maxLength={6}
-            hint={`The 6-digit code on the Phones page of ZAC Desktop on ${target.name}`}
+            hint={`The 6-digit code on the Phones page of ZAC Desktop on ${target.name}. Keep that page open while pairing.`}
           />
           <Button
             title="Pair"

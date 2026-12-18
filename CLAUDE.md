@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-ZAC is an offline-first Android app for an archery club: membership tracking (expiry, renewals) and club funds (income/expenses). All data lives in on-device SQLite and optionally syncs over Wi-Fi with ZAC Desktop, an Electron app in the sibling folder `../zac-desktop` (its own repo). Expo SDK 58, Expo Router, npm (`package-lock.json`).
+ZAC is an offline-first Android app for an archery club: membership tracking (expiry, renewals) and club funds (income/expenses). All data lives in on-device SQLite and optionally syncs over Wi-Fi with ZAC Desktop, an Electron app in `desktop/` of this repo (its own npm package and `node_modules`, with its own `desktop/CLAUDE.md`; excluded from the phone's `tsconfig.json` and Metro). Expo SDK 58, Expo Router, npm (`package-lock.json`).
 
 ## Commands
 
@@ -20,6 +20,8 @@ npm run build:apk      # EAS cloud build, "preview" profile -> installable APK
 
 - There is no test setup and ESLint is not installed; `npm run typecheck` is the only automated check. `npx expo lint` would prompt to install ESLint — ask before letting it.
 - The app uses native modules outside Expo Go, so it needs a development build; `/android` is generated and git-ignored.
+- Local release builds: `cd android && gradlew.bat assembleRelease`, then `adb install -r`. The SDK's cmake 3.22.1 `ninja.exe` must be replaced with ninja ≥1.12 (`C:\ninja\ninja.exe`), or worklets fails on Windows' 260-character path limit.
+- On Android, `Alert.alert` called while another activity is on top (e.g. the QR scanner) is silently dropped; set state instead.
 
 ## Architecture
 

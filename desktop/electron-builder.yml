@@ -1,0 +1,14 @@
+appId: com.zamboangaarchery.zacdesktop
+productName: ZAC Desktop
+directories:
+  output: dist
+files:
+  - out/**
+  - package.json
+win:
+  target: nsis
+  artifactName: ZAC-Desktop-Setup-${version}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
